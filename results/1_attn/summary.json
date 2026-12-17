@@ -1,0 +1,18 @@
+{
+  "run_name": "1_attn",
+  "variant": "attn",
+  "distilled": false,
+  "best_val_loss": 4.857512060801188,
+  "final_val_loss": 4.857512060801188,
+  "final_val_ppl": 128.70359672608225,
+  "router_entropy": null,
+  "active_basis_frac": null,
+  "elapsed_s": 2905.6,
+  "tokens": 32768000,
+  "total_params": 26398080,
+  "non_emb_params": 7081344,
+  "active_non_emb_params": 7081344,
+  "mixer_proj_total": 2359296,
+  "mixer_proj_active": 2359296,
+  "mixer_proj_active_per_layer": 589824
+}

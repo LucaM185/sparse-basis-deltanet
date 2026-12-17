@@ -1,0 +1,18 @@
+{
+  "run_name": "3_dense_basis",
+  "variant": "dense_basis",
+  "distilled": false,
+  "best_val_loss": 4.964510838190715,
+  "final_val_loss": 4.964510838190715,
+  "final_val_ppl": 143.23846634619395,
+  "router_entropy": null,
+  "active_basis_frac": null,
+  "elapsed_s": 3379.4,
+  "tokens": 32768000,
+  "total_params": 25161928,
+  "non_emb_params": 5845192,
+  "active_non_emb_params": 5845192,
+  "mixer_proj_total": 1081344,
+  "mixer_proj_active": 1081344,
+  "mixer_proj_active_per_layer": 270336
+}

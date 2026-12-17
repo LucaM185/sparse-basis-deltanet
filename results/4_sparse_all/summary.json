@@ -1,0 +1,18 @@
+{
+  "run_name": "4_sparse_all",
+  "variant": "sparse_all",
+  "distilled": false,
+  "best_val_loss": 5.006622552871704,
+  "final_val_loss": 5.006622552871704,
+  "final_val_ppl": 149.39929485950836,
+  "router_entropy": 0.9890110353628795,
+  "active_basis_frac": 1.0,
+  "elapsed_s": 3908.7,
+  "tokens": 32768000,
+  "total_params": 31748296,
+  "non_emb_params": 12431560,
+  "active_non_emb_params": 7024840,
+  "mixer_proj_total": 7667712,
+  "mixer_proj_active": 1081344,
+  "mixer_proj_active_per_layer": 270336
+}

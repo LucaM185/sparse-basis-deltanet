@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data_cache/
 outputs/
+kaggle_outputs/
 *.pt
 *.bin
 .DS_Store

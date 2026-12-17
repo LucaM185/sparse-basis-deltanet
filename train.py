@@ -181,16 +181,20 @@ def train_lm_run(
                 if teacher is not None:
                     with torch.no_grad():
                         t_out = teacher(x, return_hidden=True)
-                    s_logits = out["logits"].float() / distill_temp
-                    t_logits = t_out["logits"].float() / distill_temp
-                    kl_loss = (
-                        F.kl_div(
-                            F.log_softmax(s_logits.view(-1, s_logits.size(-1)), dim=-1),
-                            F.softmax(t_logits.view(-1, t_logits.size(-1)), dim=-1),
+                    # Memory-efficient chunked KL divergence over sequence length (avoids OOM on 16GB T4)
+                    T_seq = out["logits"].size(1)
+                    kl_chunk = 64
+                    kl_sum = 0.0
+                    for start in range(0, T_seq, kl_chunk):
+                        end = min(T_seq, start + kl_chunk)
+                        s_log = out["logits"][:, start:end].float() / distill_temp
+                        t_log = t_out["logits"][:, start:end].float() / distill_temp
+                        kl_sum = kl_sum + F.kl_div(
+                            F.log_softmax(s_log.reshape(-1, s_log.size(-1)), dim=-1),
+                            F.softmax(t_log.reshape(-1, t_log.size(-1)), dim=-1),
                             reduction="batchmean",
-                        )
-                        * (distill_temp ** 2)
-                    )
+                        ) * (end - start)
+                    kl_loss = (kl_sum / T_seq) * (distill_temp ** 2)
                     h_mse = F.mse_loss(out["hidden"].float(), t_out["hidden"].float())
                     loss = (
                         (1.0 - distill_alpha) * ce_loss

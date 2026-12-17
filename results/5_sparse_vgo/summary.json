@@ -1,0 +1,18 @@
+{
+  "run_name": "5_sparse_vgo",
+  "variant": "sparse_vgo",
+  "distilled": false,
+  "best_val_loss": 5.102414242426554,
+  "final_val_loss": 5.102414242426554,
+  "final_val_ppl": 164.4183743385927,
+  "router_entropy": 0.9849574287732442,
+  "active_basis_frac": 1.0,
+  "elapsed_s": 4129.7,
+  "tokens": 32768000,
+  "total_params": 33517768,
+  "non_emb_params": 14201032,
+  "active_non_emb_params": 8794312,
+  "mixer_proj_total": 9437184,
+  "mixer_proj_active": 1671168,
+  "mixer_proj_active_per_layer": 417792
+}

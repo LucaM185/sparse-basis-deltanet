@@ -1,0 +1,18 @@
+{
+  "run_name": "2_deltanet",
+  "variant": "deltanet",
+  "distilled": false,
+  "best_val_loss": 4.816073528925577,
+  "final_val_loss": 4.816073528925577,
+  "final_val_ppl": 123.47929978291445,
+  "router_entropy": null,
+  "active_basis_frac": null,
+  "elapsed_s": 3466.9,
+  "tokens": 32768000,
+  "total_params": 27029704,
+  "non_emb_params": 7712968,
+  "active_non_emb_params": 7712968,
+  "mixer_proj_total": 2949120,
+  "mixer_proj_active": 2949120,
+  "mixer_proj_active_per_layer": 737280
+}
