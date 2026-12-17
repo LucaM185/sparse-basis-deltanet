@@ -482,11 +482,136 @@ def run_full_suite(args):
             )
 
 
+def run_v2_suite(args):
+    """
+    Targeted v2 follow-up reusing the trained dense 2_deltanet teacher:
+      1. block_sparse_vg (from scratch)   - Dense Q, K, O + Block-Sparse V, g (16x32, top-2)
+      2. distill_block_sparse_vg          - Distilled from 2_deltanet/best.pt
+      3. distill_block_sparse_qkvg        - Block-Sparse Q, K, V, g + Dense O, distilled from 2_deltanet/best.pt
+      4. MQAR associative recall probe on deltanet, dense_basis, block_sparse_qkvg, block_sparse_vg
+    """
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    assert args.teacher_ckpt is not None, "--suite_v2 requires --teacher_ckpt pointing to 2_deltanet/best.pt"
+    teacher_path = Path(args.teacher_ckpt)
+    assert teacher_path.exists(), f"Teacher checkpoint not found: {teacher_path}"
+
+    train_bin, val_bin = prepare_fineweb_edu(
+        data_dir=args.data_dir,
+        train_tokens=args.train_tokens,
+        val_tokens=args.val_tokens,
+    )
+
+    lm_variants = [
+        ("v2_1_block_sparse_vg", "block_sparse_vg", None),
+        ("v2_2_distill_block_vg", "block_sparse_vg", teacher_path),
+        ("v2_3_distill_block_qkvg", "block_sparse_qkvg", teacher_path),
+    ]
+
+    lm_results = []
+    for run_name, variant, t_ckpt in lm_variants:
+        cfg = ModelConfig(
+            variant=variant,
+            vocab_size=50304,
+            n_layer=args.n_layer,
+            d_model=args.d_model,
+            n_head=args.n_head,
+            d_ff=args.d_ff,
+            max_seq_len=args.seq_len,
+            num_blocks=args.num_blocks,
+            block_size=args.block_size,
+            top_k_blocks=args.top_k_blocks,
+            aux_loss_coef=args.aux_loss_coef,
+            chunk_size=args.chunk_size,
+        )
+        res = train_lm_run(
+            run_name=run_name,
+            cfg=cfg,
+            train_bin=train_bin,
+            val_bin=val_bin,
+            out_dir=out_dir,
+            steps=args.steps,
+            batch_size=args.batch_size,
+            grad_accum=args.grad_accum,
+            lr=args.lr,
+            eval_interval=args.eval_interval,
+            seed=args.seed,
+            teacher_ckpt=t_ckpt,
+        )
+        lm_results.append(res)
+
+    mqar_results = []
+    if not args.skip_mqar:
+        for variant in ("deltanet", "dense_basis", "block_sparse_qkvg", "block_sparse_vg"):
+            mcfg = ModelConfig(
+                variant=variant,
+                vocab_size=512,
+                n_layer=2,
+                d_model=192,
+                n_head=4,
+                d_ff=512,
+                max_seq_len=256,
+                active_k=32,
+                num_blocks=16,
+                block_size=16,
+                top_k_blocks=2,
+                aux_loss_coef=args.aux_loss_coef,
+                chunk_size=32,
+            )
+            mres = train_mqar_run(
+                run_name=variant,
+                cfg=mcfg,
+                out_dir=out_dir,
+                steps=args.mqar_steps,
+                batch_size=64,
+                num_kv_pairs=16,
+                seed=args.seed,
+            )
+            mqar_results.append(mres)
+
+    combined = {"lm": lm_results, "mqar": mqar_results}
+    with open(out_dir / "v2_suite_results.json", "w") as f:
+        json.dump(combined, f, indent=2)
+
+    print("\n" + "=" * 96)
+    print("FINAL V2 LM RESULTS (FineWeb-Edu, Block-Sparse + Distillation)")
+    print("=" * 96)
+    print(
+        f"{'Run':<24} {'Variant':<18} {'MixerAct/L':>10} {'ValLoss':>9} {'ValPPL':>8} "
+        f"{'R_Ent':>7} {'ActB':>6} {'Time(s)':>8}"
+    )
+    print("-" * 96)
+    for r in lm_results:
+        rent = f"{r['router_entropy']:.3f}" if r.get("router_entropy") is not None else "  -  "
+        actb = f"{r['active_basis_frac']:.2f}" if r.get("active_basis_frac") is not None else "  - "
+        print(
+            f"{r['run_name']:<24} {r['variant']:<18} {r['mixer_proj_active_per_layer']:>10,} "
+            f"{r['best_val_loss']:>9.4f} {r['final_val_ppl']:>8.2f} {rent:>7} {actb:>6} {r['elapsed_s']:>8.1f}"
+        )
+
+    if mqar_results:
+        print("\n" + "=" * 72)
+        print("MQAR ASSOCIATIVE RECALL PROBE (2-layer, 16 KV pairs, seq_len=256)")
+        print("=" * 72)
+        print(f"{'Variant':<20} {'MixerAct/L':>12} {'BestAcc(%)':>12} {'FinalAcc(%)':>12} {'Time(s)':>10}")
+        print("-" * 72)
+        for r in mqar_results:
+            print(
+                f"{r['variant']:<20} {r['mixer_proj_active_per_layer']:>12,} "
+                f"{r['mqar_best_acc']:>11.2f}% {r['mqar_final_acc']:>11.2f}% {r['elapsed_s']:>10.1f}"
+            )
+
+
 def main():
     p = argparse.ArgumentParser(description="Sparse Shared Basis DeltaNet Benchmark")
     p.add_argument("--suite", action="store_true", help="Run full 6-model LM + MQAR suite")
+    p.add_argument("--suite_v2", action="store_true", help="Run targeted v2 block-sparse + distillation + MQAR suite")
     p.add_argument("--task", choices=["lm", "mqar"], default="lm")
-    p.add_argument("--variant", choices=["attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo"], default="deltanet")
+    p.add_argument(
+        "--variant",
+        choices=["attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo", "block_sparse_vg", "block_sparse_qkvg"],
+        default="deltanet",
+    )
     p.add_argument("--run_name", type=str, default=None)
     p.add_argument("--teacher_ckpt", type=str, default=None)
 
@@ -503,6 +628,10 @@ def main():
     p.add_argument("--seq_len", type=int, default=512)
     p.add_argument("--basis_dim", type=int, default=768)
     p.add_argument("--active_k", type=int, default=64)
+    p.add_argument("--num_blocks", type=int, default=16)
+    p.add_argument("--block_size", type=int, default=32)
+    p.add_argument("--top_k_blocks", type=int, default=2)
+    p.add_argument("--aux_loss_coef", type=float, default=0.01)
     p.add_argument("--chunk_size", type=int, default=32)
 
     # Training
@@ -518,6 +647,8 @@ def main():
     args = p.parse_args()
     if args.suite:
         run_full_suite(args)
+    elif args.suite_v2:
+        run_v2_suite(args)
     elif args.task == "lm":
         train_bin, val_bin = prepare_fineweb_edu(args.data_dir, args.train_tokens, args.val_tokens)
         cfg = ModelConfig(

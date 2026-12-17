@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 @dataclass
 class ModelConfig:
-    variant: str = "deltanet"  # attn | deltanet | dense_basis | sparse_all | sparse_vgo
+    variant: str = "deltanet"  # attn | deltanet | dense_basis | sparse_all | sparse_vgo | block_sparse_vg | block_sparse_qkvg
     vocab_size: int = 50304    # padded GPT-2 vocab (50257 -> 50304 multiple of 64)
     n_layer: int = 4
     d_model: int = 384
@@ -30,8 +30,11 @@ class ModelConfig:
     d_ff: int = 1024
     max_seq_len: int = 512
     # Shared basis hyperparameters
-    basis_dim: int = 768       # overcomplete basis size M (for sparse variants)
+    basis_dim: int = 768       # overcomplete basis size M (for element-wise sparse variants)
     active_k: int = 64         # active basis components k (also bottleneck rank r for dense_basis)
+    num_blocks: int = 16       # number of contiguous blocks (for block_sparse variants)
+    block_size: int = 32       # dims per block (total M = num_blocks * block_size)
+    top_k_blocks: int = 2      # active blocks per token (active dims = top_k_blocks * block_size)
     aux_loss_coef: float = 0.01
     # DeltaNet hyperparameters
     chunk_size: int = 32
@@ -212,6 +215,80 @@ class DenseSharedBasis(nn.Module):
         z = self.B(x)
         outs = {name: proj(z) for name, proj in self.A.items()}
         return outs, {}
+
+
+class BlockSparseSharedBasis(nn.Module):
+    """
+    HBM-coalesced Block-Sparse Shared Basis.
+    Groups the shared basis into `num_blocks` contiguous tiles of `block_size` dims
+    (M = num_blocks * block_size) and routes each token to `top_k_blocks` blocks.
+
+    Advantages over element-wise top-k:
+      - Contiguous [d_in, block_size] and [block_size, d_out] HBM burst reads
+      - Router is `block_size`x smaller (d_in x num_blocks instead of d_in x M)
+      - Faster per-block convergence
+    """
+
+    def __init__(
+        self,
+        d_in: int,
+        num_blocks: int,
+        block_size: int,
+        top_k_blocks: int,
+        out_dims: Dict[str, int],
+    ):
+        super().__init__()
+        self.d_in = d_in
+        self.num_blocks = num_blocks
+        self.block_size = block_size
+        self.top_k_blocks = top_k_blocks
+        self.basis_dim = num_blocks * block_size
+        self.active_k = top_k_blocks * block_size
+        self.out_dims = dict(out_dims)
+
+        self.router = nn.Linear(d_in, num_blocks, bias=False)
+        self.B = nn.Linear(d_in, self.basis_dim, bias=False)
+        self.A = nn.ModuleDict(
+            {name: nn.Linear(self.basis_dim, d_out, bias=False) for name, d_out in out_dims.items()}
+        )
+
+        nn.init.normal_(self.router.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.B.weight, mean=0.0, std=1.0 / math.sqrt(d_in))
+        for proj in self.A.values():
+            nn.init.normal_(proj.weight, mean=0.0, std=1.0 / math.sqrt(self.active_k))
+
+    def forward(self, x: torch.Tensor) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        B_sz, T, _ = x.shape
+        logits = self.router(x)  # [B, T, num_blocks]
+        scores = torch.sigmoid(logits)
+
+        topk_vals, topk_idx = torch.topk(scores, self.top_k_blocks, dim=-1)
+        block_gate = torch.zeros_like(scores)
+        block_gate.scatter_(-1, topk_idx, topk_vals)
+
+        # Broadcast block gate to contiguous slices of size block_size
+        gate = block_gate.unsqueeze(-1).expand(-1, -1, -1, self.block_size).reshape(B_sz, T, self.basis_dim)
+        z = self.B(x) * gate
+
+        outs = {name: proj(z) for name, proj in self.A.items()}
+
+        with torch.no_grad():
+            hard_mask = torch.zeros_like(scores)
+            hard_mask.scatter_(-1, topk_idx, 1.0)
+            frac = hard_mask.float().mean(dim=(0, 1)) / self.top_k_blocks  # sums to 1.0
+            active_frac = (hard_mask.sum(dim=(0, 1)) > 0).float().mean()
+            p_emp = frac.clamp(min=1e-9)
+            norm_entropy = -(p_emp * p_emp.log()).sum() / math.log(self.num_blocks)
+
+        probs = F.softmax(logits.float(), dim=-1).mean(dim=(0, 1))
+        aux_loss = self.num_blocks * torch.sum(frac * probs)
+
+        stats = {
+            "aux_loss": aux_loss,
+            "active_basis_frac": active_frac,
+            "router_entropy": norm_entropy,
+        }
+        return outs, stats
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +519,29 @@ class GatedDeltaNetLayer(nn.Module):
                 active_k=cfg.active_k,
                 out_dims={"o": cfg.d_model},
             )
+
+        elif cfg.variant == "block_sparse_vg":
+            # Dense Q, K (addressing) and dense O (head recombination); block-sparse shared V, g
+            self.qk_proj = nn.Linear(cfg.d_model, 2 * cfg.d_model, bias=False)
+            self.vg_basis = BlockSparseSharedBasis(
+                d_in=cfg.d_model,
+                num_blocks=cfg.num_blocks,
+                block_size=cfg.block_size,
+                top_k_blocks=cfg.top_k_blocks,
+                out_dims={"v": cfg.d_model, "g": cfg.d_model},
+            )
+            self.o_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
+
+        elif cfg.variant == "block_sparse_qkvg":
+            # Block-sparse shared basis for Q, K, V, g; dense O
+            self.qkvg_basis = BlockSparseSharedBasis(
+                d_in=cfg.d_model,
+                num_blocks=cfg.num_blocks,
+                block_size=cfg.block_size,
+                top_k_blocks=cfg.top_k_blocks,
+                out_dims={"q": cfg.d_model, "k": cfg.d_model, "v": cfg.d_model, "g": cfg.d_model},
+            )
+            self.o_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
         else:
             raise ValueError(f"Unknown GatedDeltaNet variant: {cfg.variant}")
 
@@ -451,11 +551,11 @@ class GatedDeltaNetLayer(nn.Module):
 
         if self.variant == "deltanet":
             q, k, v, g = self.qkvg_proj(x).chunk(4, dim=-1)
-        elif self.variant in ("dense_basis", "sparse_all"):
+        elif self.variant in ("dense_basis", "sparse_all", "block_sparse_qkvg"):
             outs, s1 = self.qkvg_basis(x)
             q, k, v, g = outs["q"], outs["k"], outs["v"], outs["g"]
             stats.update(s1)
-        elif self.variant == "sparse_vgo":
+        elif self.variant in ("sparse_vgo", "block_sparse_vg"):
             q, k = self.qk_proj(x).chunk(2, dim=-1)
             outs, s1 = self.vg_basis(x)
             v, g = outs["v"], outs["g"]
@@ -558,7 +658,7 @@ class TinyLM(nn.Module):
                     mixer.ab_proj.bias[: self.cfg.n_head].fill_(-2.0)
                     mixer.ab_proj.bias[self.cfg.n_head :].fill_(-1.0)
                 for m in mixer.modules():
-                    if isinstance(m, SparseSharedBasis):
+                    if isinstance(m, (SparseSharedBasis, BlockSparseSharedBasis)):
                         nn.init.normal_(m.router.weight, mean=0.0, std=0.02)
                         nn.init.normal_(m.B.weight, mean=0.0, std=1.0 / math.sqrt(m.d_in))
                         for proj in m.A.values():
@@ -636,7 +736,7 @@ class TinyLM(nn.Module):
                 mixer_active_proj += p
             elif isinstance(mixer, GatedDeltaNetLayer):
                 for name, m in mixer.named_modules():
-                    if isinstance(m, SparseSharedBasis):
+                    if isinstance(m, (SparseSharedBasis, BlockSparseSharedBasis)):
                         # Total B + A weights
                         b_tot = m.B.weight.numel()
                         a_tot = sum(proj.weight.numel() for proj in m.A.values())

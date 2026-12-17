@@ -1,0 +1,15 @@
+{
+  "id": "lucamig/sparse-basis-deltanet-v2",
+  "title": "sparse-basis-deltanet-v2",
+  "code_file": "run_v2.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": ["lucamig/deltanet-teacher-4l"],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

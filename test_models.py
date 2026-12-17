@@ -57,8 +57,8 @@ def test_all_variants_forward_backward():
     x = torch.randint(0, 1000, (B, T))
     y = torch.randint(0, 1000, (B, T))
 
-    print("\nParameter accounting (4-layer, d_model=384, basis_dim=768, active_k=64):")
-    for variant in ("attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo"):
+    print("\nParameter accounting (4-layer, d_model=384, basis_dim=768, active_k=64, blocks=16x32 top2):")
+    for variant in ("attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo", "block_sparse_vg", "block_sparse_qkvg"):
         cfg = ModelConfig(
             variant=variant,
             vocab_size=1000,
@@ -69,6 +69,9 @@ def test_all_variants_forward_backward():
             max_seq_len=64,
             basis_dim=768,
             active_k=64,
+            num_blocks=16,
+            block_size=32,
+            top_k_blocks=2,
             chunk_size=16,
         )
         m = TinyLM(cfg)
@@ -76,14 +79,14 @@ def test_all_variants_forward_backward():
         out["loss"].backward()
         ps = m.param_summary()
         print(
-            f"  {variant:<12} | total={ps['total_params']:>9,} "
+            f"  {variant:<18} | total={ps['total_params']:>10,} "
             f"| active_non_emb={ps['active_non_emb_params']:>9,} "
             f"| mixer_active/layer={ps['mixer_proj_active_per_layer']:>7,} "
             f"| loss={out['loss'].item():.3f}"
         )
         assert torch.isfinite(out["loss"]), f"Non-finite loss for {variant}"
 
-    print("[PASS] all 5 variants forward + backward + param accounting")
+    print("[PASS] all 7 variants forward + backward + param accounting")
 
 
 def test_mqar_batch():
