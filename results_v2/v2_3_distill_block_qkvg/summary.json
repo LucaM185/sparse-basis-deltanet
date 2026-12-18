@@ -1,0 +1,18 @@
+{
+  "run_name": "v2_3_distill_block_qkvg",
+  "variant": "block_sparse_qkvg",
+  "distilled": true,
+  "best_val_loss": 4.935216840108236,
+  "final_val_loss": 4.935216840108236,
+  "final_val_ppl": 139.10330243717817,
+  "router_entropy": 0.8887516339619954,
+  "active_basis_frac": 1.0,
+  "elapsed_s": 5768.5,
+  "tokens": 32768000,
+  "total_params": 28627144,
+  "non_emb_params": 9310408,
+  "active_non_emb_params": 5869768,
+  "mixer_proj_total": 4546560,
+  "mixer_proj_active": 1081344,
+  "mixer_proj_active_per_layer": 270336
+}

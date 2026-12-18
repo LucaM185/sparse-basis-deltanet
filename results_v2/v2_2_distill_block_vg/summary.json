@@ -1,0 +1,18 @@
+{
+  "run_name": "v2_2_distill_block_vg",
+  "variant": "block_sparse_vg",
+  "distilled": true,
+  "best_val_loss": 4.899518760045369,
+  "final_val_loss": 4.899518760045369,
+  "final_val_ppl": 134.2251696251706,
+  "router_entropy": 0.9007823308308919,
+  "active_basis_frac": 1.0,
+  "elapsed_s": 5741.5,
+  "tokens": 32768000,
+  "total_params": 28233928,
+  "non_emb_params": 8917192,
+  "active_non_emb_params": 6852808,
+  "mixer_proj_total": 4153344,
+  "mixer_proj_active": 2064384,
+  "mixer_proj_active_per_layer": 516096
+}

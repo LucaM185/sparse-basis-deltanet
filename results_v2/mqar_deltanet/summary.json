@@ -1,0 +1,13 @@
+{
+  "run_name": "deltanet",
+  "variant": "deltanet",
+  "mqar_best_acc": 0.42,
+  "mqar_final_acc": 0.39,
+  "elapsed_s": 165.9,
+  "total_params": 1066680,
+  "non_emb_params": 968376,
+  "active_non_emb_params": 968376,
+  "mixer_proj_total": 368640,
+  "mixer_proj_active": 368640,
+  "mixer_proj_active_per_layer": 184320
+}

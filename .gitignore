@@ -3,6 +3,7 @@ __pycache__/
 data_cache/
 outputs/
 kaggle_outputs/
+kaggle_outputs_v2/
 *.pt
 *.bin
 .DS_Store

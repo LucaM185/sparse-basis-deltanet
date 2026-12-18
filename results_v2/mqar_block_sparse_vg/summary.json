@@ -1,0 +1,13 @@
+{
+  "run_name": "block_sparse_vg",
+  "variant": "block_sparse_vg",
+  "mqar_best_acc": 0.49,
+  "mqar_final_acc": 0.48,
+  "elapsed_s": 187.0,
+  "total_params": 1220280,
+  "non_emb_params": 1121976,
+  "active_non_emb_params": 863928,
+  "mixer_proj_total": 522240,
+  "mixer_proj_active": 258048,
+  "mixer_proj_active_per_layer": 129024
+}

@@ -1,0 +1,13 @@
+{
+  "run_name": "block_sparse_qkvg",
+  "variant": "block_sparse_qkvg",
+  "mqar_best_acc": 0.42,
+  "mqar_final_acc": 0.39,
+  "elapsed_s": 191.6,
+  "total_params": 1269432,
+  "non_emb_params": 1171128,
+  "active_non_emb_params": 741048,
+  "mixer_proj_total": 571392,
+  "mixer_proj_active": 135168,
+  "mixer_proj_active_per_layer": 67584
+}

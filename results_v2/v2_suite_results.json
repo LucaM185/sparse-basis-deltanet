@@ -1,0 +1,112 @@
+{
+  "lm": [
+    {
+      "run_name": "v2_1_block_sparse_vg",
+      "variant": "block_sparse_vg",
+      "distilled": false,
+      "best_val_loss": 4.9892041206359865,
+      "final_val_loss": 4.9892041206359865,
+      "final_val_ppl": 146.81952635259503,
+      "router_entropy": 0.8786039392153422,
+      "active_basis_frac": 1.0,
+      "elapsed_s": 3379.0,
+      "tokens": 32768000,
+      "total_params": 28233928,
+      "non_emb_params": 8917192,
+      "active_non_emb_params": 6852808,
+      "mixer_proj_total": 4153344,
+      "mixer_proj_active": 2064384,
+      "mixer_proj_active_per_layer": 516096
+    },
+    {
+      "run_name": "v2_2_distill_block_vg",
+      "variant": "block_sparse_vg",
+      "distilled": true,
+      "best_val_loss": 4.899518760045369,
+      "final_val_loss": 4.899518760045369,
+      "final_val_ppl": 134.2251696251706,
+      "router_entropy": 0.9007823308308919,
+      "active_basis_frac": 1.0,
+      "elapsed_s": 5741.5,
+      "tokens": 32768000,
+      "total_params": 28233928,
+      "non_emb_params": 8917192,
+      "active_non_emb_params": 6852808,
+      "mixer_proj_total": 4153344,
+      "mixer_proj_active": 2064384,
+      "mixer_proj_active_per_layer": 516096
+    },
+    {
+      "run_name": "v2_3_distill_block_qkvg",
+      "variant": "block_sparse_qkvg",
+      "distilled": true,
+      "best_val_loss": 4.935216840108236,
+      "final_val_loss": 4.935216840108236,
+      "final_val_ppl": 139.10330243717817,
+      "router_entropy": 0.8887516339619954,
+      "active_basis_frac": 1.0,
+      "elapsed_s": 5768.5,
+      "tokens": 32768000,
+      "total_params": 28627144,
+      "non_emb_params": 9310408,
+      "active_non_emb_params": 5869768,
+      "mixer_proj_total": 4546560,
+      "mixer_proj_active": 1081344,
+      "mixer_proj_active_per_layer": 270336
+    }
+  ],
+  "mqar": [
+    {
+      "run_name": "deltanet",
+      "variant": "deltanet",
+      "mqar_best_acc": 0.42,
+      "mqar_final_acc": 0.39,
+      "elapsed_s": 165.9,
+      "total_params": 1066680,
+      "non_emb_params": 968376,
+      "active_non_emb_params": 968376,
+      "mixer_proj_total": 368640,
+      "mixer_proj_active": 368640,
+      "mixer_proj_active_per_layer": 184320
+    },
+    {
+      "run_name": "dense_basis",
+      "variant": "dense_basis",
+      "mqar_best_acc": 1.28,
+      "mqar_final_acc": 1.21,
+      "elapsed_s": 171.7,
+      "total_params": 833208,
+      "non_emb_params": 734904,
+      "active_non_emb_params": 734904,
+      "mixer_proj_total": 135168,
+      "mixer_proj_active": 135168,
+      "mixer_proj_active_per_layer": 67584
+    },
+    {
+      "run_name": "block_sparse_qkvg",
+      "variant": "block_sparse_qkvg",
+      "mqar_best_acc": 0.42,
+      "mqar_final_acc": 0.39,
+      "elapsed_s": 191.6,
+      "total_params": 1269432,
+      "non_emb_params": 1171128,
+      "active_non_emb_params": 741048,
+      "mixer_proj_total": 571392,
+      "mixer_proj_active": 135168,
+      "mixer_proj_active_per_layer": 67584
+    },
+    {
+      "run_name": "block_sparse_vg",
+      "variant": "block_sparse_vg",
+      "mqar_best_acc": 0.49,
+      "mqar_final_acc": 0.48,
+      "elapsed_s": 187.0,
+      "total_params": 1220280,
+      "non_emb_params": 1121976,
+      "active_non_emb_params": 863928,
+      "mixer_proj_total": 522240,
+      "mixer_proj_active": 258048,
+      "mixer_proj_active_per_layer": 129024
+    }
+  ]
+}
