@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 @dataclass
 class ModelConfig:
-    variant: str = "deltanet"  # attn | deltanet | dense_basis | sparse_all | sparse_vgo | block_sparse_vg | block_sparse_qkvg
+    variant: str = "deltanet"  # attn | deltanet | dense_basis | sparse_all | sparse_vgo | block_sparse_vg | block_sparse_qkvg | hybrid_core_qkvg | hybrid_core_vg
     vocab_size: int = 50304    # padded GPT-2 vocab (50257 -> 50304 multiple of 64)
     n_layer: int = 4
     d_model: int = 384
@@ -32,9 +32,10 @@ class ModelConfig:
     # Shared basis hyperparameters
     basis_dim: int = 768       # overcomplete basis size M (for element-wise sparse variants)
     active_k: int = 64         # active basis components k (also bottleneck rank r for dense_basis)
-    num_blocks: int = 16       # number of contiguous blocks (for block_sparse variants)
-    block_size: int = 32       # dims per block (total M = num_blocks * block_size)
-    top_k_blocks: int = 2      # active blocks per token (active dims = top_k_blocks * block_size)
+    core_dim: int = 64         # always-on dense shared core dim (for hybrid_core variants)
+    num_blocks: int = 16       # number of contiguous blocks (for block_sparse / hybrid_core variants)
+    block_size: int = 32       # dims per block (total routed M = num_blocks * block_size)
+    top_k_blocks: int = 2      # active routed blocks per token (routed active dims = top_k_blocks * block_size)
     aux_loss_coef: float = 0.01
     # DeltaNet hyperparameters
     chunk_size: int = 32
@@ -195,6 +196,52 @@ class SparseSharedBasis(nn.Module):
         return outs, stats
 
 
+class HybridCoreBlockSparseBasis(nn.Module):
+    """
+    DeepSeekMoE-style Always-On Shared Core + HBM-Coalesced Block-Sparse Routed Basis.
+      - Always-on dense core: z_core = x B_core in R^{core_dim} (anchors DeltaNet addressing)
+      - Routed residual blocks: top_k_blocks of num_blocks contiguous tiles of size block_size
+      - Output: y_m = z_core A_{m,core} + z_routed A_{m,routed}
+    """
+
+    def __init__(
+        self,
+        d_in: int,
+        core_dim: int,
+        num_blocks: int,
+        block_size: int,
+        top_k_blocks: int,
+        out_dims: Dict[str, int],
+    ):
+        super().__init__()
+        self.d_in = d_in
+        self.core_dim = core_dim
+        self.num_blocks = num_blocks
+        self.block_size = block_size
+        self.top_k_blocks = top_k_blocks
+        self.routed_basis_dim = num_blocks * block_size
+        self.routed_active_k = top_k_blocks * block_size
+        self.total_active_k = core_dim + self.routed_active_k
+        self.out_dims = dict(out_dims)
+
+        # Always-on dense core
+        self.core = DenseSharedBasis(d_in=d_in, rank=core_dim, out_dims=out_dims)
+        # Routed block-sparse residual
+        self.routed = BlockSparseSharedBasis(
+            d_in=d_in,
+            num_blocks=num_blocks,
+            block_size=block_size,
+            top_k_blocks=top_k_blocks,
+            out_dims=out_dims,
+        )
+
+    def forward(self, x: torch.Tensor) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        core_outs, _ = self.core(x)
+        routed_outs, stats = self.routed(x)
+        outs = {name: core_outs[name] + routed_outs[name] for name in self.out_dims}
+        return outs, stats
+
+
 class DenseSharedBasis(nn.Module):
     """Idea 1: Dense low-rank shared basis z = x B, y_i = z A_i."""
 
@@ -288,6 +335,52 @@ class BlockSparseSharedBasis(nn.Module):
             "active_basis_frac": active_frac,
             "router_entropy": norm_entropy,
         }
+        return outs, stats
+
+
+class HybridCoreBlockSparseBasis(nn.Module):
+    """
+    DeepSeekMoE-style Always-On Shared Core + HBM-Coalesced Block-Sparse Routed Basis.
+      - Always-on dense core: z_core = x B_core in R^{core_dim} (anchors DeltaNet addressing)
+      - Routed residual blocks: top_k_blocks of num_blocks contiguous tiles of size block_size
+      - Output: y_m = z_core A_{m,core} + z_routed A_{m,routed}
+    """
+
+    def __init__(
+        self,
+        d_in: int,
+        core_dim: int,
+        num_blocks: int,
+        block_size: int,
+        top_k_blocks: int,
+        out_dims: Dict[str, int],
+    ):
+        super().__init__()
+        self.d_in = d_in
+        self.core_dim = core_dim
+        self.num_blocks = num_blocks
+        self.block_size = block_size
+        self.top_k_blocks = top_k_blocks
+        self.routed_basis_dim = num_blocks * block_size
+        self.routed_active_k = top_k_blocks * block_size
+        self.total_active_k = core_dim + self.routed_active_k
+        self.out_dims = dict(out_dims)
+
+        # Always-on dense core
+        self.core = DenseSharedBasis(d_in=d_in, rank=core_dim, out_dims=out_dims)
+        # Routed block-sparse residual
+        self.routed = BlockSparseSharedBasis(
+            d_in=d_in,
+            num_blocks=num_blocks,
+            block_size=block_size,
+            top_k_blocks=top_k_blocks,
+            out_dims=out_dims,
+        )
+
+    def forward(self, x: torch.Tensor) -> Tuple[Dict[str, torch.Tensor], Dict[str, torch.Tensor]]:
+        core_outs, _ = self.core(x)
+        routed_outs, stats = self.routed(x)
+        outs = {name: core_outs[name] + routed_outs[name] for name in self.out_dims}
         return outs, stats
 
 
@@ -542,6 +635,31 @@ class GatedDeltaNetLayer(nn.Module):
                 out_dims={"q": cfg.d_model, "k": cfg.d_model, "v": cfg.d_model, "g": cfg.d_model},
             )
             self.o_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
+
+        elif cfg.variant == "hybrid_core_qkvg":
+            # Always-on dense shared core + block-sparse routed blocks for Q, K, V, g; dense O
+            self.qkvg_basis = HybridCoreBlockSparseBasis(
+                d_in=cfg.d_model,
+                core_dim=cfg.core_dim,
+                num_blocks=cfg.num_blocks,
+                block_size=cfg.block_size,
+                top_k_blocks=cfg.top_k_blocks,
+                out_dims={"q": cfg.d_model, "k": cfg.d_model, "v": cfg.d_model, "g": cfg.d_model},
+            )
+            self.o_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
+
+        elif cfg.variant == "hybrid_core_vg":
+            # Dense Q, K, O + always-on core + block-sparse routed blocks for V, g
+            self.qk_proj = nn.Linear(cfg.d_model, 2 * cfg.d_model, bias=False)
+            self.vg_basis = HybridCoreBlockSparseBasis(
+                d_in=cfg.d_model,
+                core_dim=cfg.core_dim,
+                num_blocks=cfg.num_blocks,
+                block_size=cfg.block_size,
+                top_k_blocks=cfg.top_k_blocks,
+                out_dims={"v": cfg.d_model, "g": cfg.d_model},
+            )
+            self.o_proj = nn.Linear(cfg.d_model, cfg.d_model, bias=False)
         else:
             raise ValueError(f"Unknown GatedDeltaNet variant: {cfg.variant}")
 
@@ -551,11 +669,11 @@ class GatedDeltaNetLayer(nn.Module):
 
         if self.variant == "deltanet":
             q, k, v, g = self.qkvg_proj(x).chunk(4, dim=-1)
-        elif self.variant in ("dense_basis", "sparse_all", "block_sparse_qkvg"):
+        elif self.variant in ("dense_basis", "sparse_all", "block_sparse_qkvg", "hybrid_core_qkvg"):
             outs, s1 = self.qkvg_basis(x)
             q, k, v, g = outs["q"], outs["k"], outs["v"], outs["g"]
             stats.update(s1)
-        elif self.variant in ("sparse_vgo", "block_sparse_vg"):
+        elif self.variant in ("sparse_vgo", "block_sparse_vg", "hybrid_core_vg"):
             q, k = self.qk_proj(x).chunk(2, dim=-1)
             outs, s1 = self.vg_basis(x)
             v, g = outs["v"], outs["g"]
@@ -619,10 +737,12 @@ class Block(nn.Module):
         self.norm2 = RMSNorm(cfg.d_model)
         self.mlp = SwiGLU(cfg.d_model, cfg.d_ff)
 
-    def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+    def forward(self, x: torch.Tensor, return_mixer: bool = False):
         h, stats = self.mixer(self.norm1(x))
         x = x + h
         x = x + self.mlp(self.norm2(x))
+        if return_mixer:
+            return x, stats, h
         return x, stats
 
 
@@ -673,14 +793,20 @@ class TinyLM(nn.Module):
         input_ids: torch.Tensor,
         targets: Optional[torch.Tensor] = None,
         return_hidden: bool = False,
+        return_mixer_outputs: bool = False,
     ) -> Dict[str, torch.Tensor]:
         x = self.tok_emb(input_ids)
         aux_losses = []
         active_fracs = []
         entropies = []
+        mixer_outs = []
 
         for block in self.blocks:
-            x, stats = block(x)
+            if return_mixer_outputs:
+                x, stats, h_mix = block(x, return_mixer=True)
+                mixer_outs.append(h_mix)
+            else:
+                x, stats = block(x)
             if "aux_loss" in stats:
                 aux_losses.append(stats["aux_loss"])
             if "active_basis_frac" in stats:
@@ -694,6 +820,8 @@ class TinyLM(nn.Module):
         out: Dict[str, torch.Tensor] = {"logits": logits}
         if return_hidden:
             out["hidden"] = x
+        if return_mixer_outputs:
+            out["mixer_outputs"] = mixer_outs
 
         aux_loss = (
             torch.stack(aux_losses).mean()

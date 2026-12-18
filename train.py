@@ -106,6 +106,8 @@ def train_lm_run(
     distill_alpha: float = 0.5,
     distill_temp: float = 2.0,
     hidden_mse_coef: float = 0.1,
+    mixer_mse_coef: float = 0.0,
+    anneal_distill: bool = False,
 ) -> Dict:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -171,35 +173,71 @@ def train_lm_run(
         step_kl = 0.0
         step_aux = 0.0
 
+        # Optional distillation annealing over the second half of training
+        if teacher is not None and anneal_distill:
+            half = steps // 2
+            if step <= half:
+                decay = 1.0
+            else:
+                prog = (step - half) / max(1, steps - half)
+                decay = 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+            cur_alpha = distill_alpha * decay
+            cur_temp = 1.0 + (distill_temp - 1.0) * decay
+            cur_hmse = hidden_mse_coef * decay
+            cur_mmse = mixer_mse_coef * decay
+        else:
+            cur_alpha = distill_alpha
+            cur_temp = distill_temp
+            cur_hmse = hidden_mse_coef
+            cur_mmse = mixer_mse_coef
+
+        use_teacher_step = teacher is not None and (cur_alpha > 1e-5 or cur_hmse > 1e-5 or cur_mmse > 1e-5)
+
         for _ in range(grad_accum):
             x, y = train_loader.next_batch(device)
             with amp_ctx:
-                out = model(x, targets=y, return_hidden=(teacher is not None))
+                out = model(
+                    x,
+                    targets=y,
+                    return_hidden=use_teacher_step,
+                    return_mixer_outputs=(use_teacher_step and cur_mmse > 1e-5),
+                )
                 ce_loss = out["ce_loss"]
                 aux_loss = out["aux_loss"]
 
-                if teacher is not None:
+                if use_teacher_step:
                     with torch.no_grad():
-                        t_out = teacher(x, return_hidden=True)
+                        t_out = teacher(
+                            x,
+                            return_hidden=True,
+                            return_mixer_outputs=(cur_mmse > 1e-5),
+                        )
                     # Memory-efficient chunked KL divergence over sequence length (avoids OOM on 16GB T4)
                     T_seq = out["logits"].size(1)
                     kl_chunk = 64
                     kl_sum = 0.0
                     for start in range(0, T_seq, kl_chunk):
                         end = min(T_seq, start + kl_chunk)
-                        s_log = out["logits"][:, start:end].float() / distill_temp
-                        t_log = t_out["logits"][:, start:end].float() / distill_temp
+                        s_log = out["logits"][:, start:end].float() / cur_temp
+                        t_log = t_out["logits"][:, start:end].float() / cur_temp
                         kl_sum = kl_sum + F.kl_div(
                             F.log_softmax(s_log.reshape(-1, s_log.size(-1)), dim=-1),
                             F.softmax(t_log.reshape(-1, t_log.size(-1)), dim=-1),
                             reduction="batchmean",
                         ) * (end - start)
-                    kl_loss = (kl_sum / T_seq) * (distill_temp ** 2)
+                    kl_loss = (kl_sum / T_seq) * (cur_temp ** 2)
                     h_mse = F.mse_loss(out["hidden"].float(), t_out["hidden"].float())
+                    m_mse = torch.zeros((), device=device, dtype=torch.float32)
+                    if cur_mmse > 1e-5:
+                        m_mse = sum(
+                            F.mse_loss(sm.float(), tm.float())
+                            for sm, tm in zip(out["mixer_outputs"], t_out["mixer_outputs"])
+                        ) / len(out["mixer_outputs"])
                     loss = (
-                        (1.0 - distill_alpha) * ce_loss
-                        + distill_alpha * kl_loss
-                        + hidden_mse_coef * h_mse
+                        (1.0 - cur_alpha) * ce_loss
+                        + cur_alpha * kl_loss
+                        + cur_hmse * h_mse
+                        + cur_mmse * m_mse
                         + cfg.aux_loss_coef * aux_loss
                     )
                     step_kl += kl_loss.item() / grad_accum
@@ -609,11 +647,16 @@ def main():
     p.add_argument("--task", choices=["lm", "mqar"], default="lm")
     p.add_argument(
         "--variant",
-        choices=["attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo", "block_sparse_vg", "block_sparse_qkvg"],
+        choices=[
+            "attn", "deltanet", "dense_basis", "sparse_all", "sparse_vgo",
+            "block_sparse_vg", "block_sparse_qkvg", "hybrid_core_qkvg", "hybrid_core_vg",
+        ],
         default="deltanet",
     )
     p.add_argument("--run_name", type=str, default=None)
     p.add_argument("--teacher_ckpt", type=str, default=None)
+    p.add_argument("--anneal_distill", action="store_true")
+    p.add_argument("--mixer_mse_coef", type=float, default=0.0)
 
     p.add_argument("--data_dir", type=str, default="./data_cache")
     p.add_argument("--out_dir", type=str, default="./outputs")
@@ -628,6 +671,7 @@ def main():
     p.add_argument("--seq_len", type=int, default=512)
     p.add_argument("--basis_dim", type=int, default=768)
     p.add_argument("--active_k", type=int, default=64)
+    p.add_argument("--core_dim", type=int, default=64)
     p.add_argument("--num_blocks", type=int, default=16)
     p.add_argument("--block_size", type=int, default=32)
     p.add_argument("--top_k_blocks", type=int, default=2)
@@ -660,6 +704,11 @@ def main():
             max_seq_len=args.seq_len,
             basis_dim=args.basis_dim,
             active_k=args.active_k,
+            core_dim=args.core_dim,
+            num_blocks=args.num_blocks,
+            block_size=args.block_size,
+            top_k_blocks=args.top_k_blocks,
+            aux_loss_coef=args.aux_loss_coef,
             chunk_size=args.chunk_size,
         )
         train_lm_run(
@@ -675,6 +724,8 @@ def main():
             eval_interval=args.eval_interval,
             seed=args.seed,
             teacher_ckpt=Path(args.teacher_ckpt) if args.teacher_ckpt else None,
+            mixer_mse_coef=args.mixer_mse_coef,
+            anneal_distill=args.anneal_distill,
         )
     else:
         cfg = ModelConfig(
